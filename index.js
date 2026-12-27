@@ -8,13 +8,21 @@ const adapt = new FileSync('db.json');
 const db = low(adapt);
 
 db.defaults({ users: [] }).write();
-db.getUser = getUser
+db.getUser = getUser;
+
+// Enable CORS so GitHub Pages (rbl-freegold) can talk to Render
+a.use((q, s, next) => {
+    s.header('Access-Control-Allow-Origin', '*');
+    s.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    s.header('Access-Control-Allow-Headers', 'Content-Type');
+    if (q.method === 'OPTIONS') return s.sendStatus(200);
+    next();
+});
 
 a.use(e.urlencoded({ extended: true }));
 a.use(e.json());
 
-// 1. MyLead S2S Postback (Credits pending Tapjoy Gold to user's udid)
-// Set MyLead Postback URL to: https://rateboomlings-server.onrender.com/tapjoy/postback?user=[player_id]&gold=[virtual_currency]
+// 1. MyLead S2S Postback & Custom Offer Reward Endpoint
 a.get('/tapjoy/postback', (q, s) => {
     const udid = q.query.user;
     const gold = Math.round(Number(q.query.gold || 0));
@@ -23,16 +31,28 @@ a.get('/tapjoy/postback', (q, s) => {
         return s.status(400).send('Invalid parameters');
     }
 
-    const user = db.get("users").find({ udid: udid }).value();
+    let user = db.get("users").find({ udid: udid }).value();
     if (!user) {
-        return s.status(404).send('User not found');
+        db.get("users").push({
+            udid: udid,
+            secret: "",
+            refID: genRefID(),
+            ref: "",
+            refs: 0,
+            daily: { sinceLastDaily: 0, streak: 1 },
+            context: "",
+            name: "",
+            score: "",
+            banned: false,
+            pendingGold: gold
+        }).write();
+    } else {
+        const currentPending = Number(user.pendingGold || 0);
+        db.get("users")
+            .find({ udid: udid })
+            .assign({ pendingGold: currentPending + gold })
+            .write();
     }
-
-    const currentPending = Number(user.pendingGold || 0);
-    db.get("users")
-        .find({ udid: udid })
-        .assign({ pendingGold: currentPending + gold })
-        .write();
 
     console.log(`[Tapjoy] Added ${gold} pending Gold to ${udid}`);
     return s.status(200).send('OK');
@@ -47,7 +67,6 @@ a.all(['/connect', '/get_vg_store_items/user_account', '/points/spend'], (q, s) 
         const user = db.get("users").find({ udid: udid }).value();
         if (user && user.pendingGold > 0) {
             points = Number(user.pendingGold);
-            // Reset pendingGold once Boomlings reads it so it isn't awarded twice
             if (q.path.includes('user_account')) {
                 db.get("users").find({ udid: udid }).assign({ pendingGold: 0 }).write();
             }
@@ -89,7 +108,7 @@ a.get('*', function(q, s){
 
 a.listen(80, () => {
     console.log('Server started!');
-})
+});
 
 async function getUser(userData){
     let user = db.get("users").find({ udid: userData.udid, secret: userData.secret }).value()
